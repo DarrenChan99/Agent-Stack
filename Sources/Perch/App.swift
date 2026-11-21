@@ -15,12 +15,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let status = StatusItemController()
     let store = SessionStore()
     let queue = PromptQueue()
+    let health = Health()
     var server: SocketServer!
     var panel: PanelController!
     private var lastCount = 0
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        panel = PanelController(store: store, queue: queue, fetcher: fetcher, anchor: status.item.button)
+        panel = PanelController(store: store, queue: queue, fetcher: fetcher, health: health, anchor: status.item.button)
         server = SocketServer(store: store, queue: queue)
         server.dnd = { [panel] in panel?.model.dnd ?? false }
         do { try server.start() } catch { NSLog("Perch: socket server failed: \(error)") } // hooks fail open without it
@@ -29,6 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.update()
         fetcher.start()
         store.startPruning()
+        checkHealth()
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkHealth(); self?.fetcher.tick() }
+        }
         Hotkey.register { [weak self] in self?.panel.toggle(prompt: true) }
         track()
     }
@@ -37,7 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func track() {
         withObservationTracking {
             status.usage = fetcher.displayUsage
-            status.dot = AgentDot.from(statuses: store.sessions.values.map(\.status), pending: queue.items.count)
+            status.stale = fetcher.isStale
+            status.dot = AgentDot.from(statuses: store.sessions.values.map(\.status), pending: queue.items.count,
+                                       alert: !health.problems.isEmpty)
             status.dnd = panel.model.dnd
         } onChange: { [weak self] in
             Task { @MainActor in self?.track(); self?.queueChanged() }
@@ -51,8 +58,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else if n > lastCount && !panel.model.dnd { panel.show(prompt: true, auto: true) }
     }
 
+    /// Self-heal the socket first, then report whatever is still broken.
+    func checkHealth() { health.check(serverUp: server.heal()) }
+
     @objc func toggle(_ sender: NSStatusBarButton) {
         fetcher.refresh()
+        checkHealth()
         panel.toggle(prompt: false)
     }
 }

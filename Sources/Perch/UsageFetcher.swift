@@ -3,6 +3,7 @@
 // See NOTICE. Only the endpoint, headers and response model were kept.
 import Foundation
 import Observation
+import Shared
 
 struct UsageWindow: Equatable { var pct: Double; var resetsAt: Date? }
 
@@ -49,22 +50,39 @@ final class UsageFetcher {
     var displayUsage: Usage? { usage }
     /// Logged-in Claude account, from ~/.claude.json.
     private(set) var email: String?
-    @ObservationIgnored private var timer: Timer?
+    /// When `usage` was last fetched OK (persisted with it), and why the latest attempt failed, if it did.
+    private(set) var updatedAt: Date?
+    private(set) var lastError: String?
+    /// Numbers older than this are flagged (dimmed bars + "updated Xm ago"); normal cadence is ~3 min.
+    static let staleAfter: TimeInterval = 600
+    private(set) var isStale = false
     @ObservationIgnored private var nextAllowed = Date.distantPast
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private let defaults: UserDefaults
-    private static let cacheKey = "lastUsageJSON"
+    private static let cacheKey = "lastUsageJSON", cacheAtKey = "lastUsageAt"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         usage = defaults.data(forKey: Self.cacheKey).flatMap { try? Usage.decode($0) }
+        let at = defaults.double(forKey: Self.cacheAtKey)
+        updatedAt = at > 0 ? Date(timeIntervalSince1970: at) : nil
     }
 
-    func start() {
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
+    /// No unconditional fetch: the auto-rebuild relaunches on every commit, and a fetch per launch earns 429s.
+    func start() { tick() }
+
+    /// Called every 30s by the app. Refreshes when the numbers are ~3 min old (refresh() honors backoff), and
+    /// re-evaluates staleness. Age-based, so it catches up right after sleep instead of waiting out a timer.
+    func tick(now: Date = Date()) {
+        let age = updatedAt.map { now.timeIntervalSince($0) } ?? .infinity
+        if age >= 170 { refresh() }
+        let stale = age > Self.staleAfter
+        if stale != isStale { isStale = stale }
+    }
+
+    var staleText: String {
+        let ago = updatedAt.map { "updated \(Meter.resetText(Date(), now: $0)) ago" } ?? "never updated"
+        return "Usage \(ago)" + (lastError.map { " · \($0)" } ?? "")
     }
 
     /// Throttled: panel clicks call this, and hammering the endpoint gets 429s.
@@ -78,16 +96,27 @@ final class UsageFetcher {
                 let data = try await Self.fetch()
                 apply(try Usage.decode(data))
                 defaults.set(data, forKey: Self.cacheKey)
+                updatedAt = Date(); lastError = nil
+                defaults.set(updatedAt!.timeIntervalSince1970, forKey: Self.cacheAtKey)
                 failures = 0
+                tick()
             } catch {
                 failures += 1
                 let wait = Self.backoff(failures: failures, retryAfter: (error as? UsageHTTPError)?.retryAfter)
-                NSLog("Perch: usage fetch failed: \(error); next try in \(Int(wait))s")
-                apply(nil)
-                nextAllowed = Date().addingTimeInterval(wait)
-                try? await Task.sleep(for: .seconds(wait))
-                refresh()
+                lastError = Self.describe(error)
+                ErrorLog.append("usage", "\(lastError!); next try in \(Int(wait))s")
+                nextAllowed = Date().addingTimeInterval(wait) // tick() retries once this passes
+                tick()
             }
+        }
+    }
+
+    nonisolated static func describe(_ e: Error) -> String {
+        switch e {
+        case let h as UsageHTTPError: h.code == 429 ? "rate limited (429)" : h.code == 401 ? "login expired (401)" : "HTTP \(h.code)"
+        case let u as URLError where u.code == .userAuthenticationRequired: "no Claude login in keychain"
+        case let u as URLError: u.localizedDescription
+        default: "\(e)"
         }
     }
 

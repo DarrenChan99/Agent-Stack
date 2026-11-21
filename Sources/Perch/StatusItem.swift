@@ -4,8 +4,9 @@ import AppKit
 enum AgentDot: Equatable {
     case none, done, working, needsYou
 
-    static func from(statuses: [AgentStatus], pending: Int) -> AgentDot {
-        if pending > 0 || statuses.contains(.waiting) { return .needsYou }
+    /// alert: Perch's link to Claude is broken (Health.problems) — red, so it can't go unnoticed.
+    static func from(statuses: [AgentStatus], pending: Int, alert: Bool = false) -> AgentDot {
+        if alert || pending > 0 || statuses.contains(.waiting) { return .needsYou }
         if statuses.isEmpty { return .none }
         return statuses.contains { $0 != .idle } ? .working : .done
     }
@@ -25,8 +26,8 @@ enum AgentDot: Equatable {
 enum StatusIcon {
     static let crimson = NSColor(red: 1, green: 0x6B / 255, blue: 0x80 / 255, alpha: 1)
 
-    /// pct: 0...100 or nil (unknown). Past 80% (or DND) the bar outline is a crimson hairline.
-    static func image(fiveHour: Double?, weekly: Double?, ring: (NSColor, CGFloat)?, dnd: Bool) -> NSImage {
+    /// pct: 0...100 or nil (unknown). Past 80% (or DND) the bar outline is a crimson hairline. stale: fill is dimmed.
+    static func image(fiveHour: Double?, weekly: Double?, ring: (NSColor, CGFloat)?, dnd: Bool, stale: Bool = false) -> NSImage {
         NSImage(size: NSSize(width: ring == nil ? 18 : 26, height: 18), flipped: false) { _ in
             for (i, pct) in [fiveHour, weekly].enumerated() {
                 let box = NSRect(x: 2 + CGFloat(i) * 8, y: 2, width: 6, height: 14)
@@ -35,7 +36,7 @@ enum StatusIcon {
                 ((pct ?? 0) >= 80 || dnd ? crimson : NSColor.labelColor.withAlphaComponent(0.6)).setStroke()
                 outline.stroke()
                 let h = box.height * CGFloat(min(max(pct ?? 0, 0), 100)) / 100
-                NSColor.labelColor.setFill()
+                NSColor.labelColor.withAlphaComponent(stale ? 0.35 : 1).setFill()
                 NSBezierPath(roundedRect: NSRect(x: box.minX, y: box.minY, width: box.width, height: h), xRadius: 1.5, yRadius: 1.5).fill()
             }
             if let (color, alpha) = ring { // hollow ring dot, right of the bars
@@ -54,11 +55,12 @@ final class StatusItemController: NSObject {
     var dot = AgentDot.none { didSet { if dot != oldValue { retime() } } }
     var dnd = false { didSet { update() } }
     var usage: Usage? { didSet { update() } }
+    var stale = false { didSet { if stale != oldValue { update() } } }
     private var timer: Timer?
 
     func update() {
         let ring = dnd && dot == .needsYou ? nil : dot.look(at: Date().timeIntervalSinceReferenceDate)
-        item.button?.image = StatusIcon.image(fiveHour: usage?.fiveHour?.pct, weekly: usage?.weekly?.pct, ring: ring, dnd: dnd)
+        item.button?.image = StatusIcon.image(fiveHour: usage?.fiveHour?.pct, weekly: usage?.weekly?.pct, ring: ring, dnd: dnd, stale: stale)
     }
 
     /// Animate only while red/blue; still states draw once.

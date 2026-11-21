@@ -10,6 +10,7 @@ struct PanelRoot: View {
     let store: SessionStore
     let queue: PromptQueue
     let fetcher: UsageFetcher
+    let health: Health
     @Bindable var model: PanelModel
 
     var body: some View {
@@ -29,7 +30,7 @@ struct PanelRoot: View {
             case .stop: EmptyView() // unreachable: promptHead is never a Stop
             }
         } else {
-            AgentList(store: store, queue: queue, fetcher: fetcher, model: model)
+            AgentList(store: store, queue: queue, fetcher: fetcher, health: health, model: model)
         }
     }
 }
@@ -43,13 +44,13 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var transient = false   // opened by click/hotkey: close when focus leaves
     private var shrink: DispatchWorkItem?
 
-    init(store: SessionStore, queue: PromptQueue, fetcher: UsageFetcher, anchor: NSStatusBarButton?) {
+    init(store: SessionStore, queue: PromptQueue, fetcher: UsageFetcher, health: Health, anchor: NSStatusBarButton?) {
         self.queue = queue; self.anchor = anchor
         super.init()
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false // glass draws its own edge; a window shadow adds a dark bottom rim
         panel.level = .popUpMenu; panel.isFloatingPanel = true; panel.delegate = self
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentViewController = NSHostingController(rootView: PanelRoot(store: store, queue: queue, fetcher: fetcher, model: model))
+        panel.contentViewController = NSHostingController(rootView: PanelRoot(store: store, queue: queue, fetcher: fetcher, health: health, model: model))
     }
 
     var isVisible: Bool { panel.isVisible }

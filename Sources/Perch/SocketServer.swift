@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Shared
 
 /// One accepted hook connection. All callbacks run on the main queue; fds are non-blocking, so main never waits on I/O.
@@ -30,9 +31,9 @@ final class Connection {
             if let nl = buf.firstIndex(of: 10) {
                 let obj = try? JSONSerialization.jsonObject(with: buf[buf.startIndex..<nl]) as? [String: Any]
                 let cb = onLine; onLine = nil
-                guard let obj else { return close() }
+                guard let obj else { ErrorLog.append("hook", "Perch got an unreadable event (\(nl) bytes)"); return close() }
                 cb?(obj, self)
-            } else if buf.count > 4_000_000 { close() }
+            } else if buf.count > 16_000_000 { ErrorLog.append("hook", "event over 16MB dropped"); close() }
         }
     }
 
@@ -70,6 +71,8 @@ final class SocketServer {
     let store: SessionStore
     let queue: PromptQueue
     private var listener: DispatchSourceRead?
+    private var inode: ino_t = 0
+    var errorLog = ErrorLog.path
     var stopHold: Double = 120
     /// How long a permission/question waits on Perch before Claude gets it back. The card stays red after release
     /// (status .waiting), so the prompt "sits" in Perch while Claude's own terminal prompt takes over.
@@ -81,11 +84,13 @@ final class SocketServer {
     }
 
     func start() throws {
+        listener?.cancel(); listener = nil
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         unlink(path)
         let ls = socket(AF_UNIX, SOCK_STREAM, 0)
         guard ls >= 0, let addr = Protocol.address(path), Protocol.withSockaddr(addr, { bind(ls, $0, $1) }) == 0,
-              listen(ls, 32) == 0 else { throw POSIXError(.EADDRINUSE) }
+              listen(ls, SOMAXCONN) == 0 else { if ls >= 0 { Darwin.close(ls) }; throw POSIXError(.EADDRINUSE) }
+        var st = stat(); stat(path, &st); inode = st.st_ino
         _ = fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK)
         let s = DispatchSource.makeReadSource(fileDescriptor: ls, queue: .main)
         s.setEventHandler { [weak self] in
@@ -103,6 +108,20 @@ final class SocketServer {
     }
 
     func stop() { listener?.cancel(); listener = nil; unlink(path) }
+
+    /// True while our socket file is still the one hooks will connect to. Another Perch (or a test) binding the same
+    /// path, or anything deleting it, silently orphans us: every hook would then fail to connect.
+    var isListening: Bool {
+        var st = stat()
+        return listener != nil && stat(path, &st) == 0 && st.st_ino == inode
+    }
+
+    /// Rebind if the socket was lost. Returns false if it's still down.
+    @discardableResult func heal() -> Bool {
+        if isListening { return true }
+        do { try start(); ErrorLog.append("hook", "Perch's socket was gone; rebound it", path: errorLog) } catch { return false }
+        return isListening
+    }
 
     func route(_ e: [String: Any], _ c: Connection) {
         let ev = e["hook_event_name"] as? String ?? ""
@@ -131,6 +150,44 @@ final class SocketServer {
         }
         let id = queue.enqueue(sessionId: sid, kind: kind, reply: { c.reply($0) })
         c.onClose = { [queue] in MainActor.assumeIsolated { queue.remove(id) } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (ev == "Stop" ? stopHold : promptHold)) { c.reply(nil) }
+        // Release before the hook's own deadline (perch_wait), so a held prompt never reads as a delivery failure.
+        let hold = min(ev == "Stop" ? stopHold : promptHold, max(Double(e["perch_wait"] as? Int ?? 110) - 5, 1))
+        DispatchQueue.main.asyncAfter(deadline: .now() + hold) { c.reply(nil) }
+    }
+}
+
+/// Communication health for the red ring: hook failures since launch (or the last dismiss), a dead socket,
+/// or hooks missing from settings.json. Checked every 30s and on panel open.
+@MainActor @Observable
+final class Health {
+    private(set) var problems: [String] = []
+    @ObservationIgnored let launched = Date()
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored var logPath = ErrorLog.path
+    @ObservationIgnored var settings = SettingsLogic.settingsURL
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    private var acked: Date {
+        get { Date(timeIntervalSince1970: defaults.double(forKey: "healthAckedAt")) }
+        set { defaults.set(newValue.timeIntervalSince1970, forKey: "healthAckedAt") }
+    }
+
+    func check(serverUp: Bool) {
+        var p: [String] = []
+        if !serverUp { p.append("Perch can't listen for hooks — agents are invisible to it") }
+        if !SettingsLogic.hooksInstalled(settings: settings) { p.append("Perch hooks are missing from ~/.claude/settings.json") }
+        // Failures before launch happened while Perch was down (quit / relaunching): nothing to alarm about now.
+        let fails = ErrorLog.entries("hook", since: max(launched.addingTimeInterval(1), acked), path: logPath)
+        if let last = fails.last {
+            p.append(fails.count == 1 ? "Hook failed: \(last.1)" : "\(fails.count) hook failures — last: \(last.1)")
+        }
+        if p != problems { problems = p }
+    }
+
+    /// Dismiss the current hook failures; structural problems (dead socket, missing hooks) come back on the next check.
+    func acknowledge(serverUp: Bool, now: Date = Date()) {
+        acked = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.up))
+        check(serverUp: serverUp)
     }
 }

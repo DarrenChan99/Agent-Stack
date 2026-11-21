@@ -67,3 +67,31 @@ public func effectiveWaitSeconds(env: [String: String]) -> Int {
     let n = Double(env["PERCH_HOOK_TIMEOUT"] ?? "").flatMap { $0.isFinite ? $0 : nil } ?? 600
     return Int(min(max(n, 11), 3600)) - 10
 }
+
+/// Append-only failure log shared by perch-hook and the app: "<unix ts>\t<source>\t<message>" per line.
+/// The app turns recent "hook" lines into the red ring; "usage" lines are for diagnosis.
+public enum ErrorLog {
+    public static var path: String { (Protocol.socketPath as NSString).deletingLastPathComponent + "/errors.log" }
+
+    public static func append(_ source: String, _ message: String, path: String = ErrorLog.path) {
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var st = stat()
+        if fstat(fd, &st) == 0, st.st_size > 256_000 { ftruncate(fd, 0) } // ponytail: drop history past 256KB
+        let clean = message.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
+        let line = Array("\(Int(Date().timeIntervalSince1970))\t\(source)\t\(clean)\n".utf8)
+        _ = write(fd, line, line.count) // O_APPEND + one small write: lines from concurrent hooks don't interleave
+    }
+
+    /// Lines from `source` written at or after `since`, oldest first.
+    public static func entries(_ source: String, since: Date, path: String = ErrorLog.path) -> [(Date, String)] {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap { line in
+            let f = line.split(separator: "\t", maxSplits: 2).map(String.init)
+            guard f.count == 3, f[1] == source, let t = Double(f[0]) else { return nil }
+            return t >= since.timeIntervalSince1970.rounded(.down) ? (Date(timeIntervalSince1970: t), f[2]) : nil // 1s resolution
+        }
+    }
+}

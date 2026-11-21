@@ -159,10 +159,22 @@ struct AgentList: View {
     let store: SessionStore
     let queue: PromptQueue
     let fetcher: UsageFetcher
+    let health: Health
     @Bindable var model: PanelModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !health.problems.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.crimsonBright)
+                    Text(health.problems.joined(separator: "\n")).font(.system(size: 11)).foregroundStyle(Theme.crimsonSoft)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Spacer(minLength: 0)
+                    Button { health.acknowledge(serverUp: true) } label: { Image(systemName: "xmark").hitBox() }
+                        .buttonStyle(.plain).foregroundStyle(Theme.textDim).help("Dismiss (details: ~/Library/Application Support/Perch/errors.log)")
+                }
+                .padding(8).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.crimsonBright, lineWidth: 1))
+            }
             HStack(spacing: 8) {
                 Text(store.sessions.count == 1 ? "1 agent" : "\(store.sessions.count) agents")
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
@@ -189,6 +201,9 @@ struct AgentList: View {
             }
             MeterView(label: "5H", window: fetcher.displayUsage?.fiveHour)
             MeterView(label: "7D", window: fetcher.displayUsage?.weekly)
+            if fetcher.isStale {
+                Text(fetcher.staleText).font(.system(size: 10)).foregroundStyle(Theme.amber).lineLimit(2)
+            }
             if let email = fetcher.email {
                 Text(email).font(.system(size: 10)).foregroundStyle(.white).lineLimit(1).truncationMode(.middle)
             }
