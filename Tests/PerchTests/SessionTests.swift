@@ -100,8 +100,10 @@ import Testing
 /// A released prompt (DND or hold timeout) must keep the card red and never stale out, and bg jobs must be jumpable.
 @MainActor @Test func waitingSurvivesReleaseAndBgJobsJump() {
     let s = SessionStore()
-    s.apply(["session_id": "j", "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/p", "job": "c918b816"])
+    s.apply(["session_id": "j", "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/p", "job": "c918b816",
+             "ppid": Int(getpid()), "__CFBundleIdentifier": "com.microsoft.VSCode", "TERM_PROGRAM": "vscode"])
     #expect(s.sessions["j"]?.job == "c918b816")
+    #expect(s.sessions["j"]?.bundleId == nil) // daemon's env/ancestry is the daemon's launcher, not the job's host
     s.apply(["session_id": "j", "hook_event_name": "PermissionRequest", "tool_name": "Bash"])
     #expect(s.sessions["j"]?.status == .waiting)
     s.prune(now: Date().addingTimeInterval(3600)) { _ in true }
@@ -130,10 +132,45 @@ import Testing
     #expect(Jump.claudeHosts(ps: ps) == [100])
 }
 
+/// A bg job opens where its project's interactive claude lives; otherwise Gradle → Android Studio, else VS Code.
+@Test func jumpPicksJobHostByProject() {
+    let hosts = [(cwd: "/r/Ftc", app: "com.google.android.studio"), (cwd: "/r/Agent-Stack", app: "com.microsoft.VSCode"),
+                 (cwd: "/r", app: "com.apple.Terminal")]
+    #expect(Jump.jobHost(cwd: "/r/Ftc/TeamCode", hosts: hosts, isGradle: false) == "com.google.android.studio")
+    #expect(Jump.jobHost(cwd: "/r/Agent-Stack", hosts: hosts, isGradle: false) == "com.microsoft.VSCode")
+    #expect(Jump.jobHost(cwd: "/r/Other", hosts: hosts, isGradle: false) == "com.apple.Terminal") // ancestor match
+    #expect(Jump.jobHost(cwd: "/x/Agent-StackX", hosts: hosts, isGradle: false) == "com.microsoft.VSCode") // default
+    #expect(Jump.jobHost(cwd: "/x/Ftc2", hosts: [], isGradle: true) == "com.google.android.studio")
+    #expect(Jump.jobHost(cwd: NSHomeDirectory() + "/Proj", hosts: [(NSHomeDirectory(), "com.apple.Terminal")],
+                         isGradle: false) == "com.microsoft.VSCode") // a claude in ~ doesn't claim every project
+    #expect(Jump.cwd(of: getpid()) == FileManager.default.currentDirectoryPath)
+}
+
 @Test func jumpPicksVSCodeWindowFolder() {
     let wins = ["/Users/d/Agent-Stack", "/Users/d/Task-Stack", "/Users/d/Agent-Stack/web"]
     #expect(Jump.vscodeFolder(for: "/Users/d/Task-Stack", openWindows: wins) == "/Users/d/Task-Stack")
     #expect(Jump.vscodeFolder(for: "/Users/d/Agent-Stack/Sources", openWindows: wins) == "/Users/d/Agent-Stack")
     #expect(Jump.vscodeFolder(for: "/Users/d/Agent-Stack/web/src", openWindows: wins) == "/Users/d/Agent-Stack/web")
     #expect(Jump.vscodeFolder(for: "/Users/d/Agent-StackX", openWindows: wins) == "/Users/d/Agent-StackX")
+}
+
+@MainActor @Test func discoverSeedsOpenIdleAgents() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    let dir = root + "/sessions", proj = root + "/projects/-Users-me-repo"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: proj, withIntermediateDirectories: true)
+    func reg(_ pid: Int, _ id: String, entry: String = "cli", transcript: Bool = true) {
+        let o: [String: Any] = ["pid": pid, "sessionId": id, "cwd": "/Users/me/repo", "entrypoint": entry,
+                                "status": "idle", "jobId": "j\(pid)", "startedAt": 1_000_000.0]
+        FileManager.default.createFile(atPath: "\(dir)/\(pid).json", contents: try! JSONSerialization.data(withJSONObject: o))
+        if transcript { FileManager.default.createFile(atPath: "\(proj)/\(id).jsonl", contents: Data()) }
+    }
+    reg(1, "a"); reg(2, "spare", transcript: false); reg(3, "obs", entry: "sdk-cli"); reg(4, "dead"); reg(5, "hooked")
+    let s = SessionStore()
+    s.apply(["session_id": "live", "hook_event_name": "PreToolUse", "cwd": "/Users/me/repo", "ppid": 5])
+    s.discover(dir: dir, projects: root + "/projects") { $0 != 4 }
+    #expect(Set(s.sessions.keys) == ["a", "live"]) // spare, observer, dead pid, already-hooked pid skipped
+    #expect(s.sessions["a"]?.status == .idle && s.sessions["a"]?.job == "j1" && s.sessions["a"]?.ppid == 1)
+    s.apply(["session_id": "a2", "hook_event_name": "UserPromptSubmit", "cwd": "/Users/me/repo", "ppid": 1])
+    #expect(s.sessions["a"] == nil && s.sessions["a2"] != nil) // /clear on the same process replaces the card
 }

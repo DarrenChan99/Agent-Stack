@@ -35,10 +35,15 @@ final class SessionStore {
         if sessions[id] == nil && ["SessionStart", "Stop", "Notification"].contains(ev) { return }
         var s = sessions[id] ?? Session(id: id, cwd: e["cwd"] as? String ?? "")
         if let cwd = e["cwd"] as? String { s.cwd = cwd }
-        if let p = e["ppid"] as? Int { s.ppid = Int32(p) }
+        if let p = e["ppid"] as? Int {
+            s.ppid = Int32(p)
+            for (k, o) in sessions where k != id && o.ppid == s.ppid { sessions[k] = nil } // /clear: new id, same process
+        }
         if let t = e["transcript_path"] as? String { s.transcriptPath = t }
         if let j = e["job"] as? String { s.job = j }
-        if s.bundleId == nil { // env value if the hook had it, else walk the parent chain once (cached)
+        // Env value if the hook had it, else walk the parent chain once (cached). Not for bg jobs: they run under the
+        // shared claude daemon, whose env and ancestry belong to whichever app started the daemon, not this job's host.
+        if s.bundleId == nil && s.job == nil {
             s.bundleId = (e["__CFBundleIdentifier"] as? String)
                 ?? Self.termProgramBundle[e["TERM_PROGRAM"] as? String ?? ""]
                 ?? s.ppid.flatMap { AppIdentity.bundleId(ppid: $0) }
@@ -89,7 +94,7 @@ final class SessionStore {
     static let staleAfter: TimeInterval = 300
 
     /// Drop sessions whose claude process is gone (kill(pid,0) fails with ESRCH); idle out stale poses.
-    func prune(now: Date = Date(), alive: (Int32) -> Bool = { kill($0, 0) == 0 || errno == EPERM }) {
+    func prune(now: Date = Date(), alive: (Int32) -> Bool = SessionStore.isAlive) {
         for (id, s) in sessions {
             if let p = s.ppid, !alive(p) { sessions[id] = nil; continue }
             // ponytail: Bash exempt so long builds stay Running; an Esc'd Bash still relies on idle_prompt.
@@ -99,9 +104,34 @@ final class SessionStore {
         }
     }
 
+    nonisolated static func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+
+    /// Seed agents Perch hasn't heard a hook from (open before Perch launched, or quiet since a restart) from Claude
+    /// Code's per-process registry. prune() drops them once the pid exits, so a still-open finished agent stays idle.
+    func discover(dir: String = NSHomeDirectory() + "/.claude/sessions",
+                  projects: String = NSHomeDirectory() + "/.claude/projects", alive: (Int32) -> Bool = SessionStore.isAlive) {
+        let known = Set(sessions.values.compactMap(\.ppid))
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasSuffix(".json") {
+            guard let d = FileManager.default.contents(atPath: dir + "/" + name),
+                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let pid = (o["pid"] as? Int).map(Int32.init), let id = o["sessionId"] as? String,
+                  let cwd = o["cwd"] as? String, o["entrypoint"] as? String != "sdk-cli", // sdk-cli: claude-mem observers
+                  sessions[id] == nil, !known.contains(pid), alive(pid) else { continue }
+            let transcript = projects + "/" + String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" }) + "/\(id).jsonl"
+            guard FileManager.default.fileExists(atPath: transcript) else { continue } // pre-warmed spare: never prompted
+            var s = Session(id: id, cwd: cwd, ppid: pid, transcriptPath: transcript, job: o["jobId"] as? String)
+            if s.job == nil { s.bundleId = AppIdentity.bundleId(ppid: pid) }
+            s.status = o["status"] as? String == "busy" ? .thinking : .idle
+            if let ms = o["startedAt"] as? Double { s.startedAt = Date(timeIntervalSince1970: ms / 1000) }
+            if let u = Self.usage(fromTail: Self.tail(transcript)) { s.tokens = u.tokens; s.ctxPct = u.ctxPct }
+            sessions[id] = s
+        }
+    }
+
     func startPruning() {
+        discover()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.prune() }
+            MainActor.assumeIsolated { self?.prune(); self?.discover() }
         }
     }
 

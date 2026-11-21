@@ -66,6 +66,24 @@ enum Jump {
         }
     }
 
+    /// Current directory of `pid`, via proc_pidinfo (no lsof subprocess).
+    static func cwd(of pid: Int32) -> String? {
+        var info = proc_vnodepathinfo()
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 else { return nil }
+        return withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+    }
+
+    /// A bg job has no host of its own: use the app of the interactive claude working in the same project (deepest match),
+    /// else Android Studio for a Gradle project, else VS Code.
+    /// ponytail: VS Code default fits "everything lives in VS Code"; make it a setting if that stops being true.
+    static func jobHost(cwd: String, hosts: [(cwd: String, app: String)], isGradle: Bool) -> String {
+        // A claude sitting in ~ or / (quick file poking in Terminal) isn't "in" every project under it.
+        let related = hosts.filter { ![NSHomeDirectory(), "/"].contains($0.cwd) &&
+            (cwd == $0.cwd || cwd.hasPrefix($0.cwd + "/") || $0.cwd.hasPrefix(cwd + "/")) }
+        return related.max(by: { $0.cwd.count < $1.cwd.count })?.app
+            ?? (isGradle ? "com.google.android.studio" : "com.microsoft.VSCode")
+    }
+
     /// Folders of open VS Code windows, from its saved window state.
     static func vscodeOpenFolders() -> [String] {
         let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Code/User/globalStorage/storage.json")
@@ -94,22 +112,26 @@ enum Jump {
         let ps = (try? p.run()) != nil ? String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) : ""
         // Already showing in a Terminal tab (foreground run, or an attached bg job)? Go there.
         if ttys(for: s, ps: ps).contains(where: focusTerminal) { return }
-        // Known host app (VS Code, iTerm…): bring it forward.
-        if s.bundleId == "com.microsoft.VSCode", let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode"),
+        // Known host app (VS Code, iTerm…): bring it forward. Bg jobs borrow one by project.
+        let host = s.bundleId ?? s.job.map { _ in
+            jobHost(cwd: s.cwd, hosts: claudeHosts(ps: ps).compactMap { p in
+                guard let c = cwd(of: p), let id = AppIdentity.bundleId(ppid: p) else { return nil }
+                return (c, id)
+            }, isGradle: ["settings.gradle", "settings.gradle.kts"].contains {
+                FileManager.default.fileExists(atPath: s.cwd + "/" + $0)
+            })
+        }
+        if host == "com.microsoft.VSCode", let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode"),
            FileManager.default.isExecutableFile(atPath: app.path + "/Contents/Resources/app/bin/code"), !s.cwd.isEmpty {
             // The `code` CLI focuses the window that already has the folder open; a macOS open event just raises the last-used one.
             let c = Process(); c.executableURL = URL(fileURLWithPath: app.path + "/Contents/Resources/app/bin/code")
             c.arguments = [vscodeFolder(for: s.cwd, openWindows: vscodeOpenFolders())]
             if (try? c.run()) != nil { return }
         }
-        if let id = s.bundleId, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+        if let id = host, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
             return activate(app, cwd: openWithCwd.contains(id) ? s.cwd : nil)
         }
-        // Background job lives in the daemon with no window: raise the app running the claude agent view.
-        if s.job != nil, let app = claudeHosts(ps: ps).lazy.compactMap({ AppIdentity.app(ppid: $0)?.bundleURL }).first {
-            return activate(app)
-        }
-        // Last resort: nowhere to focus, so open a Terminal attached to the job.
+        // Last resort: host app not installed, so open a Terminal attached to the job.
         guard let job = s.job.flatMap(safeJob) else { return }
         let f = FileManager.default.temporaryDirectory.appendingPathComponent("perch-attach-\(job).command")
         try? "#!/bin/sh\nexec claude attach \(job)\n".write(to: f, atomically: true, encoding: .utf8)
