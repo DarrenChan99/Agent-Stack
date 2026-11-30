@@ -4,7 +4,7 @@ import Shared
 
 struct Question {
     var text: String
-    var options: [String]
+    var options: [(label: String, detail: String?)]
     var multiSelect: Bool
 }
 
@@ -12,6 +12,8 @@ struct PromptItem: Identifiable {
     enum Kind {
         case permission(tool: String, input: [String: Any], suggestions: [[String: Any]]?)
         case question(questions: [Question], raw: Any)
+        /// ExitPlanMode. Claude Code re-asks in the terminal after a hook allow, so Perch only denies (keep planning) or hands off.
+        case plan(text: String)
         case stop
     }
     let id = UUID()

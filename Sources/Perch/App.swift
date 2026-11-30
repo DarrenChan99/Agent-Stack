@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.startPruning()
         checkHealth()
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkHealth(); self?.fetcher.tick() }
+            MainActor.assumeIsolated { self?.checkHealth(); self?.fetcher.tick(); self?.status.update() } // update: reset outline is time-based
         }
         Hotkey.register { [weak self] in self?.panel.toggle(prompt: true) }
         track()

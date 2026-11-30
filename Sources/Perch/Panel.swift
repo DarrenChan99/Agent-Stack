@@ -23,12 +23,7 @@ struct PanelRoot: View {
                 }.padding(.horizontal, 12).padding(.vertical, 6).perchPanel(radius: 16)
             }.buttonStyle(.plain)
         } else if let item = queue.promptHead, model.showPrompt {
-            let session = store.sessions[item.sessionId]
-            switch item.kind {
-            case .permission: PermissionView(item: item, session: session, queue: queue, minimize: { model.pill = true }).id(item.id)
-            case .question: QuestionView(item: item, session: session, queue: queue, minimize: { model.pill = true }).id(item.id)
-            case .stop: EmptyView() // unreachable: promptHead is never a Stop
-            }
+            PromptBody(item: item, session: store.sessions[item.sessionId], queue: queue, minimize: { model.pill = true }).id(item.id)
         } else {
             AgentList(store: store, queue: queue, fetcher: fetcher, health: health, model: model)
         }

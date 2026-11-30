@@ -130,29 +130,39 @@ final class SocketServer {
         guard let sid = e["session_id"] as? String, Protocol.isBlocking(event: ev, tool: tool) else { return c.close() }
         if ev != "Stop" && dnd() { return c.close() } // DND: never hold Claude for a prompt nobody will see
         let kind: PromptItem.Kind
-        switch ev {
-        case "PermissionRequest":
-            kind = .permission(tool: tool ?? "?", input: e["tool_input"] as? [String: Any] ?? [:],
-                               suggestions: e["permission_suggestions"] as? [[String: Any]])
-        case "Stop":
+        if ev == "Stop" {
             guard store.sessions[sid]?.holdNextStop == true else { return c.close() } // default: don't hold Stop
             store.sessions[sid]?.holdNextStop = false // one use
             kind = .stop
-        default: // PreToolUse AskUserQuestion
-            let raw = (e["tool_input"] as? [String: Any])?["questions"] ?? []
-            let qs = (raw as? [[String: Any]] ?? []).map {
-                Question(text: $0["question"] as? String ?? "",
-                         options: ($0["options"] as? [[String: Any]] ?? []).compactMap { $0["label"] as? String },
-                         multiSelect: $0["multiSelect"] as? Bool ?? false)
-            }
-            guard !qs.isEmpty else { return c.close() }
-            kind = .question(questions: qs, raw: raw)
+        } else {
+            guard let k = Self.promptKind(e) else { return c.close() }
+            kind = k
         }
         let id = queue.enqueue(sessionId: sid, kind: kind, reply: { c.reply($0) })
         c.onClose = { [queue] in MainActor.assumeIsolated { queue.remove(id) } }
         // Release before the hook's own deadline (perch_wait), so a held prompt never reads as a delivery failure.
         let hold = min(ev == "Stop" ? stopHold : promptHold, max(Double(e["perch_wait"] as? Int ?? 110) - 5, 1))
         DispatchQueue.main.asyncAfter(deadline: .now() + hold) { c.reply(nil) }
+    }
+}
+
+extension SocketServer {
+    /// What a blocking PermissionRequest / AskUserQuestion shows; nil = nothing to ask (let it through).
+    nonisolated static func promptKind(_ e: [String: Any]) -> PromptItem.Kind? {
+        let input = e["tool_input"] as? [String: Any] ?? [:]
+        if e["hook_event_name"] as? String == "PermissionRequest" {
+            let tool = e["tool_name"] as? String ?? "?"
+            if tool == "ExitPlanMode" { return .plan(text: input["plan"] as? String ?? "") }
+            return .permission(tool: tool, input: input, suggestions: e["permission_suggestions"] as? [[String: Any]])
+        }
+        let raw = input["questions"] ?? []
+        let qs = (raw as? [[String: Any]] ?? []).map {
+            Question(text: $0["question"] as? String ?? "",
+                     options: ($0["options"] as? [[String: Any]] ?? []).compactMap { o in
+                         (o["label"] as? String).map { ($0, o["description"] as? String) } },
+                     multiSelect: $0["multiSelect"] as? Bool ?? false)
+        }
+        return qs.isEmpty ? nil : .question(questions: qs, raw: raw)
     }
 }
 

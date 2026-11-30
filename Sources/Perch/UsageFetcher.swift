@@ -4,6 +4,7 @@
 import Foundation
 import Observation
 import Shared
+import UserNotifications
 
 struct UsageWindow: Equatable { var pct: Double; var resetsAt: Date? }
 
@@ -37,6 +38,62 @@ struct Usage: Equatable {
         if let d = f.date(from: s) { return d }
         f.formatOptions = [.withInternetDateTime]
         return f.date(from: s)
+    }
+}
+
+/// Reset reminders: unused allowance is lost at reset, so nudge while there's time to spend it.
+enum UsageAlerts {
+    enum Window: String { case fiveHour = "5h", weekly = "7d" }
+
+    /// Hours-before-reset thresholds, outermost first.
+    static func stages(_ w: Window) -> [TimeInterval] { (w == .weekly ? [24, 6, 2] : [2, 1]).map { $0 * 3600 } }
+
+    /// Deepest stage reached (0 = first), nil before the first or once reset has passed.
+    static func stage(_ w: Window, remaining: TimeInterval) -> Int? {
+        remaining > 0 ? stages(w).lastIndex { remaining <= $0 } : nil
+    }
+
+    /// Reset is near and there's still capacity worth burning: drives the green countdown / bar outline.
+    static func closing(_ w: Window, _ win: UsageWindow?, now: Date = Date()) -> Bool {
+        guard let win, let r = win.resetsAt else { return false }
+        return win.pct < 90 && stage(w, remaining: r.timeIntervalSince(now)) != nil
+    }
+
+    /// Messages due now. Records what it returns in `defaults`, so each stage and reset is announced once,
+    /// even across the auto-rebuild's relaunches.
+    static func check(_ u: Usage, now: Date, defaults: UserDefaults) -> [String] {
+        var out: [String] = []
+        var sent = defaults.stringArray(forKey: "usageAlertsSent") ?? []
+        for (w, win) in [(Window.fiveHour, u.fiveHour), (.weekly, u.weekly)] {
+            guard let win else { continue }
+            let lastKey = "usageAlertsReset.\(w.rawValue)", last = defaults.double(forKey: lastKey)
+            let r = win.resetsAt?.timeIntervalSince1970 ?? 0
+            // Reset: the window we knew has ended and a later one (or none yet: idle 5h window) replaced it.
+            if last > 0, last < now.timeIntervalSince1970, r == 0 || r > last + 3600 {
+                out.append(w == .weekly ? "Weekly limit reset." : "5-hour limit reset — full tank.")
+            }
+            defaults.set(r, forKey: lastKey)
+            guard let at = win.resetsAt, closing(w, win, now: now), let st = stage(w, remaining: at.timeIntervalSince(now)) else { continue }
+            let key = "\(w.rawValue)|\(Int((r / 3600).rounded()))|\(st)" // hour-rounded: resets_at jitters by fractions of a second
+            if sent.contains(key) { continue }
+            sent.append(key)
+            out.append((w == .weekly ? "Weekly limit" : "5-hour window") + " resets in \(Meter.resetText(at, now: now)) — "
+                + "\(Int((100 - win.pct).rounded()))% unused." + (w == .weekly ? " Spend it." : ""))
+        }
+        defaults.set(Array(sent.suffix(20)), forKey: "usageAlertsSent")
+        return out
+    }
+
+    static func post(_ msgs: [String]) {
+        guard !msgs.isEmpty, Bundle.main.bundleURL.pathExtension == "app" else { return } // the center traps outside an app bundle
+        Task {
+            let c = UNUserNotificationCenter.current()
+            guard (try? await c.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            for m in msgs {
+                let n = UNMutableNotificationContent(); n.title = "Perch"; n.body = m
+                try? await c.add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
+            }
+        }
     }
 }
 
@@ -126,8 +183,12 @@ final class UsageFetcher {
         return max(exp, retryAfter ?? 0)
     }
 
+    /// Fresh fetches only (never the launch cache), so reminders fire from live numbers.
     func apply(_ result: Usage?) {
-        if let result { usage = result }
+        guard let result else { return }
+        usage = result
+        let due = UsageAlerts.check(result, now: Date(), defaults: defaults)
+        if defaults.object(forKey: "usageAlerts") as? Bool ?? true, !defaults.bool(forKey: "dnd") { UsageAlerts.post(due) }
     }
 
     nonisolated static func readEmail() -> String? {

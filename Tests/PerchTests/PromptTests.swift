@@ -145,3 +145,35 @@ private func client(_ path: String, _ line: String, readFirst: Bool = true) asyn
     }
     #expect(got == payload.utf8.count + 1)
 }
+
+@MainActor @Test func exitPlanModeRoutesToPlan() {
+    let e: [String: Any] = ["hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode",
+                            "tool_input": ["plan": "# Do it\n- step"]]
+    guard case .plan(let text)? = SocketServer.promptKind(e) else { Issue.record("not .plan"); return }
+    #expect(text == "# Do it\n- step")
+    // Other permissions are unchanged.
+    let bash: [String: Any] = ["hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": ["command": "ls"]]
+    guard case .permission(let tool, _, _)? = SocketServer.promptKind(bash) else { Issue.record("not .permission"); return }
+    #expect(tool == "Bash")
+}
+
+@MainActor @Test func questionOptionDescriptionsParsed() {
+    let e: [String: Any] = ["hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": ["questions": [
+        ["question": "Which?", "multiSelect": false,
+         "options": [["label": "A", "description": "the first one"], ["label": "B"]]]]]]
+    guard case .question(let qs, _)? = SocketServer.promptKind(e) else { Issue.record("not .question"); return }
+    #expect(qs[0].options.map(\.label) == ["A", "B"])
+    #expect(qs[0].options.map(\.detail) == ["the first one", nil])
+    // No questions → nothing to hold.
+    #expect(SocketServer.promptKind(["hook_event_name": "PreToolUse", "tool_input": ["questions": []]]) == nil)
+}
+
+@MainActor @Test func keepPlanningDeniesWithFeedback() {
+    let q = PromptQueue()
+    var sent: [String?] = []
+    q.enqueue(sessionId: "a", kind: .plan(text: "p")) { sent.append($0) }
+    #expect(q.promptHead != nil) // a plan is a prompt, not a held Stop
+    q.deny(q.head!, message: "split step 2")
+    let d = (obj(sent[0])?["hookSpecificOutput"] as? [String: Any])?["decision"] as? [String: Any]
+    #expect(d?["behavior"] as? String == "deny" && d?["message"] as? String == "split step 2")
+}

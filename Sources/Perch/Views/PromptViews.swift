@@ -18,11 +18,78 @@ struct PromptHeader: View {
     }
 }
 
+extension View {
+    /// Pop-up chrome; `compact` (inline in an agent card) drops it.
+    @ViewBuilder func promptChrome(compact: Bool, width: CGFloat) -> some View {
+        if compact { self } else { padding(16).frame(width: width).perchPanel() }
+    }
+}
+
+/// One switch over prompt kinds, shared by the pop-up and the agent card.
+struct PromptBody: View {
+    let item: PromptItem
+    let session: Session?
+    let queue: PromptQueue
+    var compact = false
+    var minimize: () -> Void = {}
+    var body: some View {
+        switch item.kind {
+        case .permission: PermissionView(item: item, session: session, queue: queue, minimize: minimize, compact: compact)
+        case .question: QuestionView(item: item, session: session, queue: queue, minimize: minimize, compact: compact)
+        case .plan: PlanView(item: item, session: session, queue: queue, minimize: minimize, compact: compact)
+        case .stop: EmptyView() // a held Stop is answered from its card's reply field
+        }
+    }
+}
+
+/// ExitPlanMode. A hook "allow" can't approve it (Claude Code re-asks in the terminal), so approve = hand off to the
+/// terminal's own dialog (with its clear-context choices); "keep planning" = deny with feedback, which Claude honors.
+struct PlanView: View {
+    let item: PromptItem
+    let session: Session?
+    let queue: PromptQueue
+    let minimize: () -> Void
+    var compact = false
+    @State private var feedback = ""
+    @State private var shownAt = Date()
+
+    var body: some View {
+        guard case .plan(let text) = item.kind else { return AnyView(EmptyView()) }
+        return AnyView(VStack(alignment: .leading, spacing: 10) {
+            if !compact { PromptHeader(session: session, minimize: minimize, onTerminal: approve) }
+            Text("Plan ready").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.textDim)
+            ScrollView { Text(Self.markdown(text)).font(.system(size: 12)).foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
+                .frame(maxHeight: 220).padding(8).background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                TextField("Keep planning: what should change?", text: $feedback).textFieldStyle(.plain).onSubmit(keepPlanning)
+                Button(action: keepPlanning) { Image(systemName: "arrow.up.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(Theme.crimsonSoft).disabled(feedback.isEmpty)
+            }.padding(8).background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Spacer()
+                Button("Approve in terminal ↵") { if PromptQueue.acceptsKey(shownAt: shownAt, now: Date()) { approve() } }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .keyboardShortcut(compact || !feedback.isEmpty ? nil : .defaultAction) // while typing, ↵ sends feedback
+            }
+        }.promptChrome(compact: compact, width: 400))
+    }
+
+    private func approve() { queue.dismiss(item); if let session { Jump.to(session) } }
+    private func keepPlanning() { if !feedback.isEmpty { queue.deny(item, message: feedback) } }
+
+    /// Inline markdown with line breaks kept; full block parsing would collapse the plan into one paragraph.
+    static func markdown(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+    }
+}
+
 struct PermissionView: View {
     let item: PromptItem
     let session: Session?
     let queue: PromptQueue
     let minimize: () -> Void
+    var compact = false
     @State private var shownAt = Date()
 
     var body: some View {
@@ -31,7 +98,7 @@ struct PermissionView: View {
             : (input["file_path"] as? String ?? Protocol.line(input))
         let destructive = tool == "Bash" && isDestructive(text)
         return AnyView(VStack(alignment: .leading, spacing: 10) {
-            PromptHeader(session: session, minimize: minimize, onTerminal: { queue.dismiss(item); if let session { Jump.to(session) } })
+            if !compact { PromptHeader(session: session, minimize: minimize, onTerminal: { queue.dismiss(item); if let session { Jump.to(session) } }) }
             Text(tool).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.textDim)
             ScrollView { Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
@@ -44,11 +111,11 @@ struct PermissionView: View {
                         .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.textDim).lineLimit(1)
                 }
                 Spacer()
-                Button("Deny") { if keyOK { queue.deny(item) } }.buttonStyle(.plain).foregroundStyle(Theme.textDim).keyboardShortcut(.escape, modifiers: [])
+                Button("Deny") { if keyOK { queue.deny(item) } }.buttonStyle(.plain).foregroundStyle(Theme.textDim).keyboardShortcut(compact ? nil : KeyboardShortcut(.escape, modifiers: []))
                 Button("Allow ↵") { if keyOK { queue.allow(item) } }.buttonStyle(PrimaryButtonStyle())
-                    .keyboardShortcut(.return, modifiers: destructive ? .command : []) // plain ↵ never approves a destructive command
+                    .keyboardShortcut(compact ? nil : KeyboardShortcut(.return, modifiers: destructive ? .command : [])) // plain ↵ never approves a destructive command
             }
-        }.padding(16).frame(width: 340).perchPanel())
+        }.promptChrome(compact: compact, width: 340))
     }
 
     private var keyOK: Bool { PromptQueue.acceptsKey(shownAt: shownAt, now: Date()) }
@@ -65,6 +132,7 @@ struct QuestionView: View {
     let session: Session?
     let queue: PromptQueue
     let minimize: () -> Void
+    var compact = false
     @State private var page = 0
     @State private var answers: [String: String] = [:]
     @State private var picked: Set<String> = []
@@ -76,22 +144,28 @@ struct QuestionView: View {
         let q = qs[page]
         return AnyView(VStack(alignment: .leading, spacing: 10) {
             HStack {
-                PromptHeader(session: session, minimize: minimize, onTerminal: { queue.dismiss(item); if let session { Jump.to(session) } })
+                if !compact { PromptHeader(session: session, minimize: minimize, onTerminal: { queue.dismiss(item); if let session { Jump.to(session) } }) }
                 if qs.count > 1 { Text("\(page + 1)/\(qs.count)").font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.textDim) }
             }
             Text(q.text).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(q.options.enumerated()), id: \.offset) { i, label in
+            ForEach(Array(q.options.enumerated()), id: \.offset) { i, opt in
+                let label = opt.label
                 Button { tap(label, q, qs.count) } label: {
-                    HStack { Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.textDim)
-                        Text(label).foregroundStyle(Theme.text); Spacer()
+                    HStack(alignment: .firstTextBaseline) { Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.textDim)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(label).fontWeight(.semibold).foregroundStyle(Theme.text)
+                            if let d = opt.detail, !d.isEmpty {
+                                Text(d).font(.system(size: 11)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }; Spacer()
                         if picked.contains(label) { Image(systemName: "checkmark").foregroundStyle(Theme.crimsonSoft) } }
                     .padding(8).background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(i < 9 && !typing ? KeyEquivalent(Character("\(i + 1)")) : "\u{0}", modifiers: [])
+                .keyboardShortcut(i < 9 && !typing && !compact ? KeyEquivalent(Character("\(i + 1)")) : "\u{0}", modifiers: [])
             }
             if q.multiSelect && !picked.isEmpty {
-                Button("Next") { commit(q.options.filter(picked.contains).joined(separator: ", "), q, qs.count) }
+                Button("Next") { commit(q.options.map(\.label).filter(picked.contains).joined(separator: ", "), q, qs.count) }
                     .buttonStyle(PrimaryButtonStyle())
             }
             HStack {
@@ -100,7 +174,7 @@ struct QuestionView: View {
                 Button { commit(custom, q, qs.count) } label: { Image(systemName: "arrow.up.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(Theme.crimsonSoft).disabled(custom.isEmpty)
             }.padding(8).background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
-        }.padding(16).frame(width: 400).perchPanel())
+        }.promptChrome(compact: compact, width: 400))
     }
 
     private func tap(_ label: String, _ q: Question, _ count: Int) {

@@ -199,8 +199,10 @@ struct AgentList: View {
                     AgentRow(store: store, queue: queue, session: s)
                 }
             }
-            MeterView(label: "5H", window: fetcher.displayUsage?.fiveHour)
-            MeterView(label: "7D", window: fetcher.displayUsage?.weekly)
+            MeterView(label: "5H", window: fetcher.displayUsage?.fiveHour,
+                      closing: UsageAlerts.closing(.fiveHour, fetcher.displayUsage?.fiveHour))
+            MeterView(label: "7D", window: fetcher.displayUsage?.weekly,
+                      closing: UsageAlerts.closing(.weekly, fetcher.displayUsage?.weekly))
             if fetcher.isStale {
                 Text(fetcher.staleText).font(.system(size: 10)).foregroundStyle(Theme.amber).lineLimit(2)
             }
@@ -219,10 +221,14 @@ struct AgentRow: View {
     let queue: PromptQueue
     let session: Session
     @State private var reply = ""
+    @State private var showPrompt = false
 
     private var stopItem: PromptItem? {
         queue.items.first { $0.sessionId == session.id && { if case .stop = $0.kind { true } else { false } }($0) }
     }
+
+    /// A permission / question / plan this agent is still holding in Perch (until the 90s hold lets go).
+    private var promptItem: PromptItem? { queue.prompts.first { $0.sessionId == session.id } }
 
     private var pose: Pose { Pose(session.status, needsYou: queue.has(session: session.id)) }
 
@@ -235,8 +241,13 @@ struct AgentRow: View {
                         Text(session.project).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
                         if let icon = appIcon(session.bundleId) { Image(nsImage: icon).resizable().frame(width: 14, height: 14) }
                         Spacer(minLength: 4)
+                        if promptItem != nil {
+                            Button { showPrompt.toggle() } label: { Image(systemName: "questionmark.bubble").hitBox() }
+                                .help(showPrompt ? "Hide its question" : "Show what it's asking and answer here")
+                                .foregroundStyle(Theme.crimsonSoft)
+                        }
                         Button { store.sessions[session.id]?.holdNextStop.toggle() } label: { Image(systemName: "text.bubble").hitBox() }
-                            .help("Hold next Stop to reply")
+                            .help("Reply when it finishes — holds its next stop so you can type a follow-up here")
                             .foregroundStyle(session.holdNextStop ? Theme.crimsonSoft : Theme.textFaint)
                         if Jump.canJump(session) {
                             Button { Jump.to(session) } label: {
@@ -259,6 +270,9 @@ struct AgentRow: View {
                     ctxLine.font(.system(size: 10, design: .monospaced))
                 }
             }
+            if showPrompt, let promptItem {
+                PromptBody(item: promptItem, session: session, queue: queue, compact: true).id(promptItem.id)
+            }
             if stopItem != nil {
                 HStack {
                     TextField("Reply…", text: $reply).textFieldStyle(.plain).onSubmit(send)
@@ -269,6 +283,7 @@ struct AgentRow: View {
             }
         }
         .padding(10)
+        .onChange(of: promptItem?.id) { showPrompt = false } // answered or released: collapse
         .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(pose == .needsYou ? Theme.crimsonBright.opacity(0.8) : .white.opacity(0.06), lineWidth: 1))
         .accessibilityElement(children: .contain)

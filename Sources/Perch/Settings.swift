@@ -35,6 +35,7 @@ enum SettingsWindow {
 struct SettingsView: View {
     @Bindable var model: PanelModel
     @AppStorage("hookTimeout") private var timeout = 120
+    @AppStorage("usageAlerts") private var usageAlerts = true
     @State private var installed = SettingsLogic.hooksInstalled(settings: SettingsLogic.settingsURL)
     @State private var error: String?
     @State private var login = LaunchAtLogin.isEnabled
@@ -57,6 +58,8 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Do not disturb", isOn: $model.dnd)
+                Toggle("Usage reset reminders", isOn: $usageAlerts)
+                    .help("Notify before the 5-hour and weekly limits reset with allowance unused, and when they reset")
                 Toggle("Launch at login", isOn: Binding(get: { login }, set: { on in
                     do { try LaunchAtLogin.set(on); error = nil } catch { self.error = error.localizedDescription }
                     login = LaunchAtLogin.isEnabled

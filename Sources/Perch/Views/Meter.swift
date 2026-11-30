@@ -35,9 +35,11 @@ enum Meter {
 }
 
 /// `5H ━━━━━━━━╸──── 84%  1h 48m`, sized so the line fills the container exactly.
+/// closing (reset near, capacity left): the countdown turns green with a ↻ — use it before it's gone.
 struct MeterView: View {
     let label: String
     let window: UsageWindow?
+    var closing = false
 
     var body: some View {
         GeometryReader { geo in
@@ -48,8 +50,9 @@ struct MeterView: View {
 
     private func line(width: Double) -> AttributedString {
         let pctText = window.map { "\(Int($0.pct.rounded()))%" } ?? "—"
-        let reset = window?.resetsAt.map { Meter.resetText($0) } ?? ""
-        let tail = " \(pctText)" + (reset.isEmpty ? "" : "  \(reset)")
+        let reset = window?.resetsAt.map { (closing ? "↻ " : "") + Meter.resetText($0) } ?? ""
+        let pctTail = " \(pctText)", resetTail = reset.isEmpty ? "" : "  \(reset)"
+        let tail = pctTail + resetTail
         let fixed = label.count + 1 /* " " */ + tail.count
         let cells = Meter.cellCount(width: width, charWidth: Meter.charWidth, fixedChars: fixed)
         let pct = window?.pct ?? 0
@@ -58,7 +61,8 @@ struct MeterView: View {
         var s = AttributedString(label + " "); s.foregroundColor = Theme.textDim
         var u = AttributedString(String(used)); u.foregroundColor = Meter.color(pct)
         var r = AttributedString(String(bar.dropFirst(used.count))); r.foregroundColor = Theme.textFaint.opacity(0.35)
-        var t = AttributedString(tail); t.foregroundColor = window == nil ? Theme.textFaint : Theme.text
-        return s + u + r + t
+        var t = AttributedString(pctTail); t.foregroundColor = window == nil ? Theme.textFaint : Theme.text
+        var c = AttributedString(resetTail); c.foregroundColor = closing ? Theme.green : Theme.text
+        return s + u + r + t + c
     }
 }
