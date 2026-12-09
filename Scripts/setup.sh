@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-shot setup on a fresh Mac: build + install Perch.app, wire Claude Code hooks, install auto-rebuild git hooks.
+# One-shot setup on a fresh Mac: build + install Agent Stack.app, wire Claude Code hooks, install auto-rebuild git hooks.
 # Safe to re-run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,16 +18,16 @@ fi
 swift --version 2>&1 | head -1
 command -v claude >/dev/null || echo "note: 'claude' not on PATH. Install Claude Code and log in so Perch has sessions to show."
 
-say "Building and installing ~/Applications/Perch.app (first build takes a few minutes)"
+say "Building and installing ~/Applications/Agent Stack.app (first build takes a few minutes)"
 Scripts/build-app.sh
-[ -x "$HOME/Applications/Perch.app/Contents/MacOS/Perch" ] ||
-  die "No Perch.app. If a build was killed earlier, run: rm -rf ~/Applications/.perch-build.lock — then re-run."
+[ -x "$HOME/Applications/Agent Stack.app/Contents/MacOS/Perch" ] ||
+  die "No Agent Stack.app. If a build was killed earlier, run: rm -rf ~/Applications/.perch-build.lock — then re-run."
 
 say "Installing Claude Code hooks into ~/.claude/settings.json (backup at settings.json.perch-bak)"
 mkdir -p "$HOME/.claude"
-"$HOME/Applications/Perch.app/Contents/MacOS/Perch" --install-hooks
+"$HOME/Applications/Agent Stack.app/Contents/MacOS/Perch" --install-hooks
 
-say "Installing git hooks (rebuild Perch.app after every commit/pull)"
+say "Installing git hooks (rebuild Agent Stack.app after every commit/pull)"
 Scripts/install-git-hook.sh
 
 say "Done"

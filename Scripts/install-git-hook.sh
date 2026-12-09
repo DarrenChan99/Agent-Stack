@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs post-commit/post-merge hooks that rebuild Perch.app in the background.
+# Installs post-commit/post-merge hooks that rebuild Agent Stack.app in the background.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)

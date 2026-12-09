@@ -58,6 +58,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else if n > lastCount && !panel.model.dnd { panel.show(prompt: true, auto: true) }
     }
 
+    /// Double-clicking the app (Finder/Spotlight/Dock) while it's already running opens the panel.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        panel.show(prompt: false, auto: false)
+        return false
+    }
+
     /// Self-heal the socket first, then report whatever is still broken.
     func checkHealth() { health.check(serverUp: server.heal()) }
 

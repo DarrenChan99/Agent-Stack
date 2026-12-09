@@ -50,7 +50,7 @@ struct SettingsView: View {
                         .disabled(!bundled)
                     Button("Uninstall hooks") { run { try HookInstaller.uninstall(settings: SettingsLogic.settingsURL) } }
                 }
-                if !bundled { Text("Run from Perch.app to install hooks").font(.caption).foregroundStyle(.secondary) }
+                if !bundled { Text("Run from Agent Stack.app to install hooks").font(.caption).foregroundStyle(.secondary) }
                 TextField("Hook timeout (s)", value: $timeout, format: .number)
                     .onChange(of: timeout) { _, v in if v != SettingsLogic.clampTimeout(v) { timeout = SettingsLogic.clampTimeout(v) } }
                 Text("11–3600. Changing it requires re-install.").font(.caption).foregroundStyle(.secondary)
