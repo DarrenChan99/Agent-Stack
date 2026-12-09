@@ -9,7 +9,7 @@ git clone https://github.com/DarrenChan99/Agent-Stack.git ~/Agent-Stack
 cd ~/Agent-Stack && ./Scripts/setup.sh
 ```
 
-That's it. Afterwards **Agent Stack** is a normal app: open it from Spotlight, Launchpad or `~/Applications` like anything else. Opening it while it's already running shows the panel.
+That's it. Afterwards **Agent Stack** is a normal app: double-click it in `~/Applications` (or find it in Spotlight once macOS has indexed it). Opening it while it's already running shows the panel.
 
 The script:
 
